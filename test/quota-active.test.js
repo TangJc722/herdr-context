@@ -203,6 +203,36 @@ test('claude /usage parser: the one-line-per-limit print format', () => {
   assert.equal(q.windows.length, 4);
 });
 
+// Claude Code 2.1.346's layout (made-up numbers): elapsed time before "resets", and a
+// warning on top when the login is about to end, which does not mean signed out.
+const WARN = 'Warning: this sign-in ends between 2026-12-01 and 2026-12-04 (in 2 days at the earliest). Renewing it does not move those dates. Run claude auth login before then, or use claude setup-token for unattended jobs.';
+const USAGE_PRINT_346 = [
+  WARN,
+  'You are currently using your subscription to power your Claude Code usage',
+  '',
+  'Current session: 12% used · 1h 5m of 5h · resets Nov 23, 3pm (Asia/Shanghai)',
+  'Current week (all models): 34% used · day 3 of 7 · resets Nov 25, 9am (Asia/Shanghai)',
+  '',
+  "What's contributing to your usage?",
+].join('\n');
+
+test('claude /usage: elapsed time between "used" and "resets"; login-ending warning is not signed out', () => {
+  const probe = (stdout) => claudeCliQuota({ env: { XDG_CACHE_HOME: tmp() }, now: NOW, run: () => ({ ok: true, stdout, stderr: '' }) });
+  const q = probe(USAGE_PRINT_346);
+  assert.equal(q.status, 'ok');
+  assert.deepEqual(q.windows.map((x) => [x.id, x.usedPercent, x.detail]), [
+    ['five_hour', 12, 'resets Nov 23, 3pm (Asia/Shanghai)'],
+    ['seven_day', 34, 'resets Nov 25, 9am (Asia/Shanghai)'],
+  ]);
+  assert.ok(q.windows.every((x) => x.resetsAt), 'reset times parsed');
+  // a layout we cannot read is reported as such, not as "not signed in"
+  const odd = probe(`${WARN}\nCurrent session: about a third`);
+  assert.equal(odd.status, 'error');
+  assert.match(odd.message, /not recognised/);
+  assert.match(probe(WARN).message, /no plan limits/);
+  assert.match(probe('Not logged in · Please run /login').message, /not signed in/);
+});
+
 test('claude /usage probe: hardened command in an isolated directory', () => {
   const env = { XDG_CACHE_HOME: tmp() };
   let call;

@@ -207,8 +207,9 @@ in `~/.claude.json`, or under `$CLAUDE_CONFIG_DIR`), which holds no credentials.
 The `claude /usage` probe runs with `--no-session-persistence --tools "" --strict-mcp-config`,
 hooks and Remote Control disabled, in an empty directory, so it writes no session
 log and starts no MCP servers. Its parser reads the one-line-per-limit format
-(`Current week (all models): 47% used · resets Nov 25, 9am`) taken from Claude
-Code 2.1.330's own formatter; it **has not yet been checked against a live Pro/Max report**.
+(`Current week (all models): 47% used · resets Nov 25, 9am`; 2.1.346 adds the
+elapsed time, `47% used · day 3 of 7 · resets …`). Checked against a live Pro
+report from Claude Code 2.1.346; not yet against a Max one.
 The Codex app-server exchange was checked against Codex CLI 0.171.0.
 
 ### Claude direct mode (`--direct`, opt-in)
@@ -339,7 +340,7 @@ test/                      node --test, synthetic fixtures; a fake codex app-ser
 2. **Herdr mod**: status-bar chip + Context panel in the right sidebar (main-context layout).
    Next: an incremental reader so polling never re-parses whole logs.
 3. **Quota**: done (Claude statusLine / `/usage` / direct, Codex logs / app-server, Antigravity `/usage`, Kiro, quota-axi).
-   Next: verify Claude `/usage` text and Kiro against live reports; Cursor without quota-axi.
+   Next: verify Claude `/usage` text on Max, and Kiro, against live reports; Cursor without quota-axi.
 4. Cursor context: research what its CLI leaves on disk.
 5. **Antigravity context**: done (tokens, window, makeup, files, tools, pane matching).
    Next: more tool names as they turn up; reads by shell commands.

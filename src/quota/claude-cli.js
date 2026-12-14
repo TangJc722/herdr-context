@@ -19,6 +19,11 @@
 // and only session cost lines for an API-key login (verified). The interactive
 // panel's layout (title line, then "N% used" / "Resets ..." below, as CodexBar
 // describes it) is still accepted.
+//
+// 2.1.346 puts the time elapsed in between ("26% used · 4h 33m of 5h · resets 4pm",
+// "8% used · day 3 of 7 · resets ..."), so anything may stand between the two. It can
+// also start with "Warning: this sign-in ends between ... Run claude auth login before
+// then": still signed in.
 import fs from 'node:fs';
 import path from 'node:path';
 import { quota, runCommand, stripAnsi, quotaCacheDir } from './common.js';
@@ -84,15 +89,17 @@ export function parseClaudeUsage(raw, now = Date.now()) {
   for (const line of text.split('\n')) {
     // `claude -p /usage` (non-interactive, Claude Code 2.1.x) prints one line per limit:
     //   "Current week (all models): 47% used · resets Nov 25, 9am (Asia/Shanghai)"
-    const one = line.match(/^\s*(Current\s+(?:session|week)(?:\s*\([^)]*\))?)\s*:\s*(\d+(?:\.\d+)?)\s*%\s*(used|left|remaining)?(?:\s*[·•|-]\s*resets?\s+(.+?))?\s*$/i);
+    // and 2.1.346 adds the elapsed time before "resets": take the two parts we know, skip the rest.
+    const one = line.match(/^\s*(Current\s+(?:session|week)(?:\s*\([^)]*\))?)\s*:\s*(\d+(?:\.\d+)?)\s*%\s*(used|left|remaining)?(.*)$/i);
     if (one) {
       flush();
       const n = Number(one[2]);
+      const reset = one[4].match(/\bresets?\s+([^·•|]+)/i)?.[1].trim();
       windows.push({
         ...windowFor(one[1]),
         usedPercent: /left|remaining/i.test(one[3] || '') ? 100 - n : n,
-        resetsAt: one[4] ? parseClaudeReset(one[4], now) : null,
-        detail: one[4] ? `resets ${one[4]}` : null,
+        resetsAt: reset ? parseClaudeReset(reset, now) : null,
+        detail: reset ? `resets ${reset}` : null,
       });
       continue;
     }
@@ -136,7 +143,11 @@ export function claudeCliQuota({ run = runCommand, env = process.env, now = Date
   if (windows.length) {
     return quota('claude', 'claude /usage', { observedAt: new Date(now).toISOString(), windows, message: 'parsed from text; reset times shown as Claude prints them' });
   }
-  const signedOut = /log ?in|sign ?in|authenticat/i.test(out);
+  // limits are there but not readable: say so, rather than blame the login
+  if (/^\s*Current\s+(session|week)\b/im.test(out)) {
+    return quota('claude', 'claude /usage', { status: 'error', message: '/usage output not recognised (did Claude Code change its format?)' });
+  }
+  const signedOut = /log ?in|sign ?in|authenticat/i.test(out.replace(/^Warning: this sign-in ends.*$/im, ''));
   return quota('claude', 'claude /usage', {
     status: 'not_found',
     message: signedOut ? 'Claude Code is not signed in' : '/usage showed no plan limits (API-key login, or a plan without limits)',

@@ -174,8 +174,8 @@ Subscription usage
 
 `claude /usage` 查询使用 `--no-session-persistence --tools "" --strict-mcp-config` 运行，
 同时禁用 hook 和 Remote Control，并在一个空目录里执行，所以不会写入会话记录，也不会启动 MCP 服务器。
-它的解析器按"每项额度一行"的格式解析（`Current week (all models): 47% used · resets Nov 25, 9am`），
-这个格式取自 Claude Code 2.1.330 自身的输出代码；**还没有在真实的 Pro/Max 输出上验证过**。
+它的解析器按"每项额度一行"的格式解析（`Current week (all models): 47% used · resets Nov 25, 9am`；
+2.1.346 中间多了已过时间：`47% used · day 3 of 7 · resets …`）。已在 Claude Code 2.1.346 的真实 Pro 输出上验证，Max 还没有。
 Codex app-server 的通信流程已在 Codex CLI 0.171.0 上验证。
 
 ### Claude 直连模式（`--direct`，需手动开启）
@@ -292,7 +292,7 @@ test/                      node --test 测试，使用合成的样本数据和�
 2. **Herdr mod**：状态栏小标签 + 右侧边栏的 Context 面板（main-context 布局）。
    下一步：增量读取日志，避免每次轮询都重新解析整个日志。
 3. **订阅用量**：已完成（Claude 的 statusLine / `/usage` / 直连模式，Codex 的日志 / app-server，Antigravity 的 `/usage`，Kiro，quota-axi）。
-   下一步：用真实输出验证 Claude `/usage` 文本和 Kiro；不依赖 quota-axi 支持 Cursor。
+   下一步：用真实输出验证 Max 套餐的 Claude `/usage` 文本和 Kiro；不依赖 quota-axi 支持 Cursor。
 4. Cursor 上下文分析：调研它的 CLI 在本地留下了哪些数据。
 5. **Antigravity 上下文分析**：已完成（token 数、窗口大小、组成拆分、文件、工具、窗格匹配）。
    下一步：遇到新的工具名时补上；识别 shell 命令里的读文件操作。

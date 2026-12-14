@@ -92,7 +92,10 @@ bundled CLI; shipped layouts are read-only (hence the `main-context` layout);
 `herdr-app check <dir>` must pass. Install with `node bin/install-mod.js`.
 
 Claude quota: `claude -p "/usage"` prints one line per limit
-("Current week (all models): 47% used · resets Nov 25, 9am (Asia/Shanghai)").
+("Current week (all models): 47% used · resets Nov 25, 9am (Asia/Shanghai)"); 2.1.346 adds
+the elapsed time in between ("47% used · day 3 of 7 · resets ..."): the layout changes between
+versions, so match the % and "resets" separately. Its "Warning: this sign-in ends between ...
+Run claude auth login" line does not mean signed out.
 Neither statusLine nor `/usage` names the plan: it is `oauthAccount.organizationType`
 ("claude_pro") in `~/.claude.json` (no credentials there; `.credentials.json` has
 `subscriptionType` too, but holds tokens: don't read it for this).
