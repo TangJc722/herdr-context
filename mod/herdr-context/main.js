@@ -7,17 +7,20 @@
 // shared state, so the panel and the chip switch together and it survives restarts.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { exec, appHome, home, readTextFile, theme, focused, panes, agents, spaces, props, checking, layout, run, shared, setShared } from "herdr";
+import { exec, hc, appHome, home, readTextFile, theme, focused, panes, agents, spaces, machines, props, checking, layout, run, shared, setShared } from "herdr";
 import {
   choosePane, fmt, pctText, level, worstWindow, errorLine, panelState, toggleCommands,
   makeupParts, displayPath, trendBars, spaceAgents, agentKind, splitProviders, providerName, baseName,
   isCompact, compactCommands, COMPACT_WIDTH,
+  RESUME_KEY, resumeCommand, liveSessions, updateRecord, resumeCandidates, recreated,
 } from "./logic.js";
 import { translator, categoryLabel, windowLabel, resetsText, agoText, normLang } from "./i18n.js";
-import { SAMPLE_SESSIONS, SAMPLE_QUOTA, SAMPLE_AGENTS } from "./sample.js";
+import { SAMPLE_SESSIONS, SAMPLE_QUOTA, SAMPLE_AGENTS, SAMPLE_RESUME } from "./sample.js";
 
 const CONTEXT_EVERY_MS = 15_000;
 const QUOTA_EVERY_MS = 120_000;
+const CORE_TTL_MS = 60_000; // how long a terminal's `hc get` answer is reused
+const RESUME_WAIT_MS = 60_000; // a resumed terminal shows "resuming…" this long, then is offered again
 const MOD_DIR = () => `${appHome()}/mods/herdr-context`;
 const LANG_KEY = "herdr-context.lang";
 const WIDTH_KEY = "herdr-context.panelWidth"; // the sidebar's width before going compact
@@ -34,11 +37,16 @@ export default class HerdrContext extends View {
     this.quotaAt = 0;
     this.config = null;
     this.preview = false;
+    this.resumable = []; // record entries whose terminal was recreated (reboot): offered to resume
+    this.resuming = new Map(); // address → when its resume command was sent
+    this.resumeError = null;
+    this.coreCache = new Map(); // address → {at, value}: `hc get --json`
     if (checking()) {
       // `herdr-app check`: don't start the CLI; draw sample data so the check
       // renders every part (panel, agents list, chip).
       this.preview = true;
       this.sessions = { sample: { how: "title", others: 0, session: SAMPLE_SESSIONS[0] } };
+      this.resumable = SAMPLE_RESUME;
       this.quota = SAMPLE_QUOTA;
       this.at = this.quotaAt = Date.now();
       return;
@@ -84,9 +92,87 @@ export default class HerdrContext extends View {
       } catch (e) {
         this.error = String(e?.message ?? e);
       }
+      try {
+        await this.updateResume();
+      } catch (e) {
+        this.resumeError = String(e?.message ?? e);
+      }
       this.loading = false;
       cx.notify();
     });
+  }
+
+  /** A terminal as the core describes it (pid, created_ms, state), or null; cached briefly. */
+  async coreTerminal(address, fresh = false) {
+    const c = this.coreCache.get(address);
+    if (!fresh && c && Date.now() - c.at < CORE_TTL_MS) return c.value;
+    let value = null;
+    try {
+      const r = await hc(["get", address, "--json"]);
+      if (r.code === 0) value = JSON.parse(r.stdout);
+    } catch {}
+    this.coreCache.set(address, { at: Date.now(), value });
+    return value;
+  }
+
+  /** Keeps the record of which session runs in which terminal (shared state, so it
+   *  outlives a reboot), and finds the terminals made anew since: those are offered. */
+  async updateResume() {
+    const agentList = agents();
+    const paneList = panes();
+    const local = (machines() ?? []).find((m) => m.name == null);
+    const prev = shared(RESUME_KEY) ?? null;
+    const { record, ask } = updateRecord(prev, liveSessions(agentList, paneList, this.sessions), {
+      panes: paneList, ready: !local || local.layout === "ready",
+    });
+    for (const address of ask) {
+      const core = await this.coreTerminal(address, true);
+      if (core?.pid != null) Object.assign(record.entries[address], { pid: core.pid, created: core.created_ms ?? null });
+    }
+    const offered = [];
+    for (const e of resumeCandidates(record, agentList, paneList)) {
+      if (recreated(e, await this.coreTerminal(e.address))) offered.push(e);
+    }
+    for (const [address, at] of this.resuming) {
+      if (!offered.some((e) => e.address === address) || Date.now() - at > RESUME_WAIT_MS) this.resuming.delete(address);
+    }
+    this.resumable = offered;
+    if (JSON.stringify(prev) !== JSON.stringify(record)) setShared(RESUME_KEY, record);
+  }
+
+  /** Types each entry's resume command into its terminal (`hc send`). */
+  resume(cx, list) {
+    if (this.preview) return;
+    this.resumeError = null;
+    for (const e of list) {
+      const cmd = resumeCommand(e.agent, e.id, e.cwd);
+      if (!cmd || this.resuming.has(e.address)) continue;
+      this.resuming.set(e.address, Date.now());
+      cx.spawn(async (cx) => {
+        let r;
+        try {
+          r = await hc(["send", e.address, cmd]);
+        } catch (err) {
+          r = { code: 1, stderr: String(err?.message ?? err) };
+        }
+        if (r.code !== 0) {
+          this.resuming.delete(e.address);
+          this.resumeError = errorLine(r.stderr || r.stdout) || `hc send ${e.address} failed`;
+        }
+        cx.notify();
+      });
+    }
+    cx.notify();
+  }
+
+  /** Stops offering these: their entries go from the record (the sessions stay on disk). */
+  dismissResume(list) {
+    if (this.preview) return;
+    const entries = { ...(shared(RESUME_KEY)?.entries ?? {}) };
+    for (const e of list) delete entries[e.address];
+    setShared(RESUME_KEY, { entries });
+    this.resumable = this.resumable.filter((e) => !list.includes(e));
+    this.resumeError = null;
   }
 
   refreshQuota(cx, force) {
@@ -172,6 +258,45 @@ export default class HerdrContext extends View {
     return div().id(id).min_w(22).h(22).px(4).flex().items_center().justify_center().rounded(5).cursor_pointer()
       .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
       .tooltip(tip).on_click(onClick).child(glyph);
+  }
+
+  textButton(t, id, text, tip, onClick, primary = false) {
+    return div().id(id).h(20).px(7).flex().items_center().rounded(5).cursor_pointer().text_size(11)
+      .when(primary, (el) => el.bg(t.solid).text_color(t.solid_foreground))
+      .when(!primary, (el) => el.border(1).border_color(t.border).text_color(t.muted))
+      .hover((s) => (primary ? s.bg(t.accent) : s.bg(t.hover).text_color(t.foreground)))
+      .tooltip(tip).on_click(onClick).child(text);
+  }
+
+  /** Sessions that ran in terminals a reboot (or core crash) recreated as plain shells. */
+  resumeCard(t, tr, compact) {
+    const list = this.resumable;
+    if (!list.length) return null;
+    const sure = list.filter((e) => e.sure && !this.resuming.has(e.address));
+    const head = h_flex().gap(6).items_center()
+      .child(div().flex_1().text_size(compact ? 11.5 : 12.5).font_semibold().text_color(t.foreground).truncate()
+        .child(`${tr("resumeTitle")} · ${list.length}`))
+      .when(sure.length > 0, (el) => el.child(this.textButton(t, "hc-resume-all", tr("resumeAll"), tr("resumeAllTip", { n: sure.length }),
+        (_e, cx) => this.resume(cx, sure), true)))
+      .when(!compact, (el) => el.child(this.textButton(t, "hc-resume-dismiss", tr("dismiss"), tr("dismissTip"),
+        (_e, cx) => { this.dismissResume(list); cx?.notify(); })));
+    const rows = list.map((e, i) => {
+      const busy = this.resuming.has(e.address);
+      const who = [providerName(e.agent), baseName(e.cwd)].filter(Boolean).join(" · ");
+      return h_flex().id(`hc-resume-row-${i}`).gap(6).items_center()
+        .tooltip([e.cwd, `${e.agent} ${e.id}`].filter(Boolean).join("\n"))
+        .child(div().flex_1().min_w(0).text_size(compact ? 11 : 12).text_color(t.foreground).truncate().child(e.title))
+        .when(!compact, (el) => el.child(div().text_size(10.5).text_color(t.dim).truncate().child(who)))
+        .when(!e.sure, (el) => el.child(div().id(`hc-resume-unsure-${i}`).px(4).rounded(3).bg(t.raised).text_size(10).text_color(t.working)
+          .tooltip(tr("unsureTip")).child(tr("unsure"))))
+        .child(busy
+          ? div().text_size(10.5).text_color(t.dim).child(tr("resuming"))
+          : this.textButton(t, `hc-resume-${i}`, compact ? "↺" : tr("resumeOne"), tr("resumeTip", { cmd: resumeCommand(e.agent, e.id, e.cwd) }),
+            (_e, cx) => this.resume(cx, [e])));
+    });
+    return v_flex().id("hc-resume").gap(compact ? 5 : 7).p(compact ? 8 : 10).rounded(8).bg(t.surface).border(1).border_color(t.accent)
+      .child(head).children(rows)
+      .when(Boolean(this.resumeError), (el) => el.child(div().text_size(11).text_color(t.blocked).child(this.resumeError)));
   }
 
   toggle() {
@@ -304,8 +429,9 @@ export default class HerdrContext extends View {
 
   contextPart(t, tr) {
     const { pane, cwd, session, match, agents: list } = this.current();
-    if (this.error && !this.sessions) return div().text_color(t.blocked).text_size(12).child(this.error);
-    const out = [];
+    const resume = this.resumeCard(t, tr, false);
+    if (this.error && !this.sessions) return v_flex().gap(18).when(Boolean(resume), (el) => el.child(resume)).child(div().text_color(t.blocked).text_size(12).child(this.error));
+    const out = [resume];
     if (session) {
       out.push(this.focusCard(t, tr, session, cwd, match));
     } else {
@@ -429,6 +555,8 @@ export default class HerdrContext extends View {
   compactBody(t, tr) {
     const { pane, cwd, session, match, agents: list } = this.current();
     const out = [];
+    const resume = this.resumeCard(t, tr, true);
+    if (resume) out.push(resume);
     if (session) out.push(this.compactFocus(t, tr, session, cwd, match));
     else if (this.error && !this.sessions) out.push(div().text_size(11).text_color(t.blocked).child(this.error));
     if (list.length && (!session || list.length > 1)) out.push(this.compactAgents(t, list, pane?.pane));
@@ -445,7 +573,8 @@ export default class HerdrContext extends View {
     const state = panelState(layout());
     const w = worstWindow(this.quota);
     const c = session?.context;
-    const tip = this.error ?? this.quotaError ?? (state.inSidebar ? tr(state.open ? "chipHide" : "chipShow") : tr("chipPlain"));
+    const tip = this.resumable.length ? tr("chipResume", { n: this.resumable.length })
+      : this.error ?? this.quotaError ?? (state.inSidebar ? tr(state.open ? "chipHide" : "chipShow") : tr("chipPlain"));
     const part = (labelText, value, color) => h_flex().gap(4).items_center()
       .child(div().text_color(t.dim).child(labelText))
       .child(div().text_color(color).child(value));
@@ -454,6 +583,8 @@ export default class HerdrContext extends View {
       .hover((s) => s.bg(t.hover))
       .tooltip(tip)
       .on_click(() => this.toggle());
+    // after a reboot: sessions to resume, until resumed or dismissed in the panel
+    if (this.resumable.length) chip.child(part("↺", String(this.resumable.length), t.accent));
     if (c?.tokens != null) {
       const pct = c.percent != null ? c.percent * 100 : null;
       chip.child(part("ctx", pct != null ? pctText(c.percent) : fmt(c.tokens), pct != null ? this.valueColor(t, pct) : t.muted));

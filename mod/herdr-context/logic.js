@@ -307,3 +307,103 @@ export function baseName(p) {
   const i = s.lastIndexOf("/");
   return i === -1 ? s : s.slice(i + 1);
 }
+
+// ---------- resuming sessions after a reboot ----------
+// After a reboot (or a core crash) Herdr gives every terminal it kept a fresh shell in its
+// last folder, same address and pane, but never runs the agent again. So the panel keeps a
+// record, in shared state (persisted), of which session ran in which terminal, and of that
+// terminal's process id. A terminal that is now a plain shell with a *different* process
+// was recreated: offer to resume its session. Same process: the agent was quit on purpose.
+
+export const RESUME_KEY = "herdr-context.resume";
+const RESUME_KEEP_MS = 30 * 864e5; // forget terminals not seen with an agent for 30 days
+const RESUME_TOUCH_MS = 3600e3; // refresh an entry's time at most hourly (fewer shared writes)
+
+/** The command that resumes a session, after a cd to its folder: one line that pwsh,
+ *  bash, zsh and fish all read (no cd when the folder has a quote in it). */
+export function resumeCommand(agent, id, cwd) {
+  if (typeof id !== "string" || !/^[\w.-]+$/.test(id)) return null;
+  const go = agent === "claude" ? `claude --resume ${id}` : agent === "codex" ? `codex resume ${id}` : agent === "agy" ? `agy --resume ${id}` : null;
+  if (!go) return null;
+  return cwd && !/['\r\n]/.test(cwd) ? `cd '${cwd}'; ${go}` : go;
+}
+
+/** A terminal title as a label: no status glyph in front, no Codex " | project" after. */
+export function cleanTitle(title) {
+  // glyphs agents put in front: ✳ ✶ · (Claude), braille spinners (Codex): all in U+2000–2BFF
+  const s = String(title ?? "").replace(/^[\s*· -⯿️]+/, "").replace(/\s+\|\s+[^|]*$/, "").trim();
+  return /^(claude( code)?|codex|antigravity( cli)?|agy)$/i.test(s) ? "" : s;
+}
+
+/** Is a match sure enough to resume without asking: by title or agy's open conversation,
+ *  or the only session in its folder. A newest-in-folder guess is not. */
+export const sureMatch = (m) => m?.how === "title" || m?.how === "live" || (m?.how === "folder" && !m.others);
+
+/** The agents that run a known session right now, as record entries (no process id yet). */
+export function liveSessions(agentList, paneList, matches) {
+  const byPane = new Map((paneList ?? []).map((p) => [p.pane, p]));
+  const out = [];
+  for (const a of agentList ?? []) {
+    const agent = agentKind(a.app);
+    const m = matches?.[a.pane];
+    const id = m?.session?.sessionId;
+    if (!agent || !id || !resumeCommand(agent, id, null)) continue;
+    const p = byPane.get(a.pane);
+    out.push({
+      address: a.address, pane: a.pane, space: a.space ?? null, tab: a.tab ?? null, agent, id,
+      cwd: m.session.cwd ?? p?.cwd ?? null,
+      title: cleanTitle(a.title) || a.pane_name || baseName(m.session.cwd ?? p?.cwd) || agent,
+      sure: sureMatch(m),
+    });
+  }
+  return out;
+}
+
+/**
+ * The record after one look. A live session keeps its entry's process id while it stays
+ * live; when it is new, changed, or back after not running (resumed: a new process then),
+ * the id is read again (`ask`). Entries not live now are kept, marked `live: false`.
+ * Entries go when their pane is gone (only once the layout has loaded: `ready`) or after
+ * 30 days. Returns {record, ask: addresses whose process id to read}.
+ */
+export function updateRecord(prev, live, { panes: paneList, ready, now = Date.now() } = {}) {
+  const entries = {};
+  for (const [address, e] of Object.entries(prev?.entries ?? {})) entries[address] = e.live ? { ...e, live: false } : e;
+  const ask = [];
+  for (const e of live) {
+    const old = prev?.entries?.[e.address];
+    const same = old?.live && old.pane === e.pane && old.id === e.id && old.pid != null;
+    const at = same && now - (old.at ?? 0) < RESUME_TOUCH_MS ? old.at : now;
+    entries[e.address] = { ...e, live: true, pid: same ? old.pid : null, created: same ? old.created ?? null : null, at };
+    if (!same) ask.push(e.address);
+  }
+  const some = (paneList ?? []).length > 0;
+  for (const [address, e] of Object.entries(entries)) {
+    if (now - (e.at ?? 0) > RESUME_KEEP_MS || (ready && some && !paneFor(e, paneList))) delete entries[address];
+  }
+  return { record: { entries }, ask };
+}
+
+/** An entry's pane: the same pane id, else its terminal in the same tab (in case a
+ *  recovered layout gives panes new ids; Herdr only promises the same address). */
+function paneFor(e, paneList) {
+  const list = paneList ?? [];
+  return list.find((p) => p.pane === e.pane) ?? list.find((p) => p.terminal === e.address && e.tab && p.tab === e.tab) ?? null;
+}
+
+/** Entries whose terminal is now a plain shell (same pane, no agent): worth a process check. */
+export function resumeCandidates(record, agentList, paneList) {
+  const busy = new Set((agentList ?? []).map((a) => a.address));
+  return Object.values(record?.entries ?? {}).filter((e) => {
+    const p = paneFor(e, paneList);
+    if (!p || p.terminal !== e.address || busy.has(e.address) || e.pid == null) return false;
+    // a shell, not some other program someone started there since
+    return p.program ? p.program.shell === true : !p.app;
+  });
+}
+
+/** Was the terminal made anew since the entry was written (`core`: `hc get --json`)? */
+export function recreated(entry, core) {
+  if (!core || core.state !== "live" || entry?.pid == null) return false;
+  return core.pid !== entry.pid || (entry.created != null && core.created_ms != null && core.created_ms !== entry.created);
+}

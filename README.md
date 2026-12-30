@@ -36,6 +36,11 @@ take less room: ⇥ **compact** narrows the sidebar to 248 px and keeps the key
 numbers only (context %, the space's agents, one bar per limit; hover for
 makeup shares and reset times), ⇤ goes back to the width it had; ▾ **minimizes**
 it to the status-bar chip, which opens it again.
+After a reboot Herdr brings back its spaces, tabs and panes, each terminal as a
+fresh shell in its last folder, but not the agents that ran there. The panel
+remembers which Claude Code, Codex or Antigravity session ran in which terminal
+and offers to **resume** them: one click types `claude --resume <id>` (or
+`codex resume <id>`, `agy --resume <id>`) into that shell.
 
 ```sh
 git clone https://github.com/TangJc722/herdr-context && cd herdr-context
@@ -100,6 +105,20 @@ How it works:
 - Compact goes by the sidebar's width (under 280 px), as Herdr's own sidebar
   rail does: dragging its edge narrow compacts it too. Files and Changes share
   that sidebar, so they get the same width.
+- Resume: the panel keeps, in Herdr's shared state, which session runs in which
+  terminal (address, pane, session id, folder) and that terminal's process id
+  (`hc get`). A terminal that is now a plain shell with a *different* process was
+  recreated (reboot, core crash): it is offered in a card at the top of the panel,
+  and the chip shows ↺ with the count. The same process means the agent was quit
+  on purpose: not offered. The button types `cd '<folder>'; claude --resume <id>`
+  with `hc send`. **Resume all** takes only sessions matched for sure (by title,
+  agy's open conversation, or the only session in the folder); a newest-in-folder
+  guess is marked *maybe* and needs its own click. **Dismiss** forgets them (the
+  sessions stay on disk). Not yet seen through a real reboot: checked against
+  Herdr's documented recovery, in the live app with an agent quit by hand and a
+  closed pane, and by typing the command into a real shell. On Windows a single
+  terminal cannot be made "lost" short of stopping herdr-core (a killed process
+  counts as an exit, and its pane closes).
 - English or Simplified Chinese: the 中/EN button in the panel header (kept in
   Herdr's shared state, so panel and chip switch together and it is remembered).
   Established terms stay English in both: tokens, cache, agent, System Prompt, ctx.

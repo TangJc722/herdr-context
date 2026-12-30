@@ -90,6 +90,18 @@ Windows (the owner's machine): npm `.cmd` shims can't be spawned by name
 Herdr mods: no Node APIs (only herdr's exec/readTextFile/...), the mod draws and runs the
 bundled CLI; shipped layouts are read-only (hence the `main-context` layout);
 `herdr-app check <dir>` must pass. Install with `node bin/install-mod.js`.
+- After a reboot / core loss a kept terminal comes back as a fresh shell in its last folder,
+  same address (Herdr's docs), agent not rerun: the resume record tells it apart by the
+  terminal's `pid` (`hc get --json`; the agents usually run inside a pwsh, so quitting one
+  keeps the pid). Not seen through a real reboot. On Windows `taskkill` / `[Environment]::Exit`
+  of a terminal count as a normal exit (state finished, pane closes): no way to simulate a
+  lost terminal without `hc server stop`, which takes every running agent with it.
+- After an agent exits in a shell, the pane keeps `app` of its last report ("claude-code"),
+  `status` null: tell a shell by `program.shell` and by `agents()`, never by `app`.
+- `hc send` from inside an agent terminal (`$HC_TERMINAL_ID` set) to a terminal that once ran
+  an agent wraps the text in `<hc from="t27">…</hc>` (a shell then fails to parse it; an agent
+  takes it as a message). The Herdr app (started from Explorer) has no such id. Test sends to a
+  shell with `env -u HC_TERMINAL_ID hc send …`.
 
 Claude quota: `claude -p "/usage"` prints one line per limit
 ("Current week (all models): 47% used · resets Nov 25, 9am (Asia/Shanghai)"); 2.1.346 adds

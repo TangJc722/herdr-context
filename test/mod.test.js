@@ -154,6 +154,78 @@ function install(appHome) {
   return spawnSync(process.execPath, [path.join(ROOT, 'bin', 'install-mod.js')], { env: { ...process.env, HERDR_APP_HOME: appHome, HERDR_CONTEXT_NO_SWITCH: '1' }, encoding: 'utf8' });
 }
 
+test('resume: commands, labels, how sure a match is', () => {
+  assert.equal(logic.resumeCommand('claude', 'abc-1', 'C:\\work\\a b'), "cd 'C:\\work\\a b'; claude --resume abc-1");
+  assert.equal(logic.resumeCommand('codex', '019a-2', '/w'), "cd '/w'; codex resume 019a-2");
+  assert.equal(logic.resumeCommand('agy', 'c3', null), 'agy --resume c3');
+  assert.equal(logic.resumeCommand('claude', 'x', "/it's"), 'claude --resume x', 'no cd into a folder with a quote');
+  assert.equal(logic.resumeCommand('claude', 'a; rm -rf /', '/w'), null, 'an id is never anything but an id');
+  assert.equal(logic.resumeCommand('kiro', 'x', '/w'), null);
+  assert.equal(logic.cleanTitle('✳ Fix login'), 'Fix login');
+  assert.equal(logic.cleanTitle('⠋ Codex 窗格会话匹配错误 | herdr-context'), 'Codex 窗格会话匹配错误');
+  assert.equal(logic.cleanTitle('A股短线情绪分析'), 'A股短线情绪分析');
+  assert.equal(logic.cleanTitle('✳ Claude Code'), '', 'a program name is no label');
+  assert.ok(logic.sureMatch({ how: 'title' }) && logic.sureMatch({ how: 'live' }) && logic.sureMatch({ how: 'folder', others: 0 }));
+  assert.ok(!logic.sureMatch({ how: 'folder', others: 2 }) && !logic.sureMatch(null));
+});
+
+test('resume: the record follows live sessions; a recreated shell is offered, a quit agent is not', () => {
+  const agentsLive = [
+    { address: 't3', pane: 'p3', space: 's', tab: 'a', app: 'claude-code', title: '✳ Fix login' },
+    { address: 't4', pane: 'p4', space: 's', tab: 'b', app: 'codex', title: 'Codex' },
+    { address: 't5', pane: 'p5', space: 's', tab: 'c', app: 'nvim', title: 'nvim' },
+  ];
+  const panesLive = [
+    { pane: 'p3', terminal: 't3', cwd: 'C:\\work', program: { shell: false } },
+    { pane: 'p4', terminal: 't4', cwd: 'C:\\work', program: { shell: false } },
+    { pane: 'p5', terminal: 't5', cwd: 'C:\\work', program: { shell: false } },
+  ];
+  const matches = {
+    p3: { how: 'title', session: { sessionId: 'claude-1', cwd: 'C:\\work\\app' } },
+    p4: { how: 'folder', others: 3, session: { sessionId: 'codex-1', cwd: 'C:\\work' } },
+  };
+  const live = logic.liveSessions(agentsLive, panesLive, matches);
+  assert.deepEqual(live.map((e) => [e.address, e.agent, e.id, e.cwd, e.title, e.sure]), [
+    ['t3', 'claude', 'claude-1', 'C:\\work\\app', 'Fix login', true],
+    ['t4', 'codex', 'codex-1', 'C:\\work', 'work', false],
+  ]);
+  const T = Date.parse('2026-12-30T10:00:00Z');
+  let { record, ask } = logic.updateRecord(null, live, { panes: panesLive, ready: true, now: T });
+  assert.deepEqual(ask, ['t3', 't4'], 'new entries: read their process ids');
+  record.entries.t3.pid = 100;
+  record.entries.t4.pid = 200;
+  // still running: nothing to ask, nothing rewritten within the hour
+  const again = logic.updateRecord(record, live, { panes: panesLive, ready: true, now: T + 60e3 });
+  assert.deepEqual(again.ask, []);
+  assert.deepEqual(again.record, record);
+
+  // a reboot: both are plain shells now, with new processes; the layout is still loading
+  const shells = panesLive.slice(0, 2).map((p) => ({ ...p, program: { shell: true } }));
+  ({ record } = logic.updateRecord(record, [], { panes: [], ready: false, now: T + 3600e3 }));
+  assert.deepEqual(Object.keys(record.entries), ['t3', 't4'], 'kept while the layout loads');
+  assert.ok(Object.values(record.entries).every((e) => e.live === false && e.pid != null));
+  const cands = logic.resumeCandidates(record, [], shells);
+  assert.deepEqual(cands.map((e) => e.address), ['t3', 't4']);
+  assert.ok(logic.recreated(cands[0], { state: 'live', pid: 900, created_ms: 5 }), 'new process: recreated');
+  assert.ok(!logic.recreated(cands[0], { state: 'live', pid: 100 }), 'same process: the agent was quit on purpose');
+  assert.ok(!logic.recreated(cands[0], { state: 'finished', pid: 900 }));
+  assert.ok(!logic.recreated(cands[0], null));
+  // something else running there, or the agent back: not a candidate
+  assert.deepEqual(logic.resumeCandidates(record, [], [{ ...shells[0], program: { shell: false } }]), []);
+  assert.deepEqual(logic.resumeCandidates(record, [agentsLive[0]], shells).map((e) => e.address), ['t4']);
+  // resumed: live again, so its (new) process id is read again
+  const back = logic.updateRecord(record, live.slice(0, 1), { panes: shells, ready: true, now: T + 7200e3 });
+  assert.deepEqual(back.ask, ['t3']);
+  assert.equal(back.record.entries.t3.pid, null);
+  // a recovered layout with new pane ids: found by its terminal in the same tab
+  const renamed = shells.map((p) => ({ ...p, pane: `new-${p.pane}`, tab: p.pane === 'p3' ? 'a' : 'zz' }));
+  assert.deepEqual(logic.resumeCandidates(record, [], renamed).map((e) => e.address), ['t3'], 't4 is in another tab now: not trusted');
+  assert.deepEqual(Object.keys(logic.updateRecord(record, [], { panes: renamed, ready: true, now: T }).record.entries), ['t3']);
+  // a closed pane goes once the layout has loaded; 30 days unseen goes too
+  assert.deepEqual(Object.keys(logic.updateRecord(record, [], { panes: shells.slice(0, 1), ready: true, now: T }).record.entries), ['t3']);
+  assert.deepEqual(logic.updateRecord(record, [], { panes: shells, ready: true, now: T + 31 * 864e5 }).record.entries, {});
+});
+
 test('installer: copies mod + CLI, writes config, bundled CLI runs; uninstall', () => {
   const appHome = tmp();
   const r = install(appHome);
@@ -216,6 +288,11 @@ const STUBS = {
     export const run = (cmd, args) => { S().runCalls.push([cmd, args]); return null; };
     export const shared = (k) => S().shared[k];
     export const setShared = (k, v) => { S().shared[k] = v; };
+    export const machines = () => S().machines ?? [{ name: null, layout: 'ready' }];
+    export const hc = async (args) => {
+      (S().hcCalls ??= []).push(args);
+      return S().hc ? S().hc(args) : { code: 1, stdout: '', stderr: 'no core in tests' };
+    };
     export const readTextFile = async (p) => { try { return (await import('node:fs')).readFileSync(p, 'utf8'); } catch { return null; } };
     export const exec = async (cmd, args, opts) => {
       S().execCalls.push([cmd, ...args]);
@@ -455,4 +532,86 @@ test('mod main.js: fetches through the bundled CLI and draws panel and chip', as
   await cx2.settle();
   assert.match(broken.error, /config\.json missing/);
   assert.ok(texts(broken.render()).some((s) => /config\.json missing/.test(s)));
+});
+
+test('mod main.js: after a reboot, offers to resume what ran in each terminal', async () => {
+  const appHome = tmp();
+  assert.equal(install(appHome).status, 0);
+  const sent = [];
+  // before the reboot: t3 ran a Claude session (by title), t4 a Codex one (guessed by folder)
+  const entry = (address, pane, agent, id, title, sure, pid) =>
+    ({ address, pane, space: 's1', tab: pane, agent, id, cwd: 'C:\\work', title, sure, live: true, pid, created: 1, at: Date.now() - 3600e3 });
+  globalThis.__herdr = {
+    appHome, checking: false, props: {}, execCalls: [], runCalls: [], hcCalls: [],
+    focused: { space: 's1', tab: 'p3', pane: 'p3', terminal: 't3', cwd: 'C:\\work' },
+    // now: plain shells in the same panes, no agents
+    panes: [
+      { pane: 'p3', terminal: 't3', tab: 'p3', focused: true, cwd: 'C:\\work', app: null, program: { shell: true } },
+      { pane: 'p4', terminal: 't4', tab: 'p4', focused: false, cwd: 'C:\\work', app: null, program: { shell: true } },
+      { pane: 'p5', terminal: 't5', tab: 'p5', focused: false, cwd: 'C:\\work', app: null, program: { shell: true } },
+    ],
+    agents: [],
+    shared: { 'herdr-context.resume': { entries: {
+      t3: entry('t3', 'p3', 'claude', 'claude-1', 'Fix login', true, 100),
+      t4: entry('t4', 'p4', 'codex', 'codex-1', 'work', false, 200),
+      t5: entry('t5', 'p5', 'claude', 'claude-5', 'Quit on purpose', true, 500),
+    } } },
+    // the core: t3 and t4 are new processes, t5 is the shell it always was
+    hc: (args) => {
+      if (args[0] === 'get') return { code: 0, stdout: JSON.stringify({ address: args[1], state: 'live', pid: { t3: 901, t4: 902, t5: 500 }[args[1]], created_ms: args[1] === 't5' ? 1 : 2 }), stderr: '' };
+      if (args[0] === 'send') { sent.push(args.slice(1)); return { code: 0, stdout: '', stderr: '' }; }
+      return { code: 1, stdout: '', stderr: 'unexpected' };
+    },
+    layout: { id: 'root', type: 'row', children: [] },
+    env: { CLAUDE_CONFIG_DIR: tmp(), XDG_CACHE_HOME: tmp(), CODEX_HOME: tmp(), AGY_DATA_DIR: tmp(), PATH: path.dirname(process.execPath) },
+  };
+  const world = stubWorld(appHome);
+  const { default: Mod } = await import(pathToFileURL(path.join(world, 'main.js')).href);
+  const m = new Mod();
+  const cx = fakeCx();
+  m.init({}, cx);
+  await cx.settle();
+  assert.deepEqual(m.resumable.map((e) => e.address), ['t3', 't4'], 'not t5: its agent was quit, the shell is the same');
+  const panel = texts(m.render());
+  for (const want of ['Before the restart · 2', 'Resume all', 'Fix login', 'Claude · work', 'maybe', 'Dismiss']) {
+    assert.ok(panel.some((s) => s.includes(want)), `panel shows ${want}: ${JSON.stringify(panel)}`);
+  }
+  assert.ok(panel.includes("Types into this terminal: cd 'C:\\work'; claude --resume claude-1"), 'the button says what it types');
+  globalThis.__herdr.props = { view: 'chip' };
+  const chip = texts(m.render());
+  assert.ok(chip.includes('↺') && chip.includes('2') && chip.some((s) => s.startsWith('2 session(s) from before the restart')), JSON.stringify(chip));
+  globalThis.__herdr.props = {};
+
+  // "Resume all" types only the sure one; the guess waits for its own click
+  const click = (id) => { const f = (n) => (n.ids.includes(id) ? n.clickFn : n.kids.map(f).find(Boolean)); return f(m.render()); };
+  click('hc-resume-all')(null, cx);
+  await cx.settle();
+  assert.deepEqual(sent, [['t3', "cd 'C:\\work'; claude --resume claude-1"]]);
+  assert.ok(texts(m.render()).includes('resuming…'));
+  click('hc-resume-all')?.(null, cx);
+  await cx.settle();
+  assert.equal(sent.length, 1, 'no second send while it starts');
+  click('hc-resume-1')(null, cx);
+  await cx.settle();
+  assert.deepEqual(sent[1], ['t4', "cd 'C:\\work'; codex resume codex-1"]);
+
+  // a failed send says why and offers it again
+  globalThis.__herdr.hc = (args) => (args[0] === 'send' ? { code: 1, stdout: '', stderr: 'hc: no terminal t3' } : { code: 0, stdout: JSON.stringify({ state: 'live', pid: 901 }), stderr: '' });
+  m.resuming.clear();
+  click('hc-resume-0')(null, cx);
+  await cx.settle();
+  assert.equal(m.resumeError, 'hc: no terminal t3');
+  assert.ok(!m.resuming.has('t3'));
+
+  // dismiss: the entries go from the record, the card goes
+  click('hc-resume-dismiss')(null, cx);
+  assert.deepEqual(Object.keys(globalThis.__herdr.shared['herdr-context.resume'].entries), ['t5']);
+  assert.ok(!texts(m.render()).some((s) => s.includes('Before the restart')));
+
+  // `herdr-app check` draws the sample card
+  globalThis.__herdr.checking = true;
+  const preview = new Mod();
+  preview.init({}, fakeCx());
+  const p = texts(preview.render());
+  assert.ok(p.some((s) => s.includes('Before the restart · 2')) && p.includes('write tests'), JSON.stringify(p));
 });

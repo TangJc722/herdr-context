@@ -42,6 +42,12 @@ export const SAMPLE_AGENTS = [
   { address: "t2", title: "write tests", status: "idle", cwd: "/sample/other" },
 ];
 
+// terminals a reboot recreated, as the resume record keeps them
+export const SAMPLE_RESUME = [
+  { address: "t1", pane: "sample", agent: "claude", id: "00000000-sample", cwd: "/sample/project", title: "fix login", sure: true },
+  { address: "t2", pane: "sample2", agent: "codex", id: "00000000-sample2", cwd: "/sample/other", title: "write tests", sure: false },
+];
+
 export const SAMPLE_QUOTA = {
   generatedAt: new Date().toISOString(),
   providers: [
