@@ -112,3 +112,15 @@ Neither statusLine nor `/usage` names the plan: it is `oauthAccount.organization
 ("claude_pro") in `~/.claude.json` (no credentials there; `.credentials.json` has
 `subscriptionType` too, but holds tokens: don't read it for this).
 Kiro's `/usage` format is unverified against a real kiro-cli.
+
+Kiro CLI (seen on 3.14.0, Windows, not logged in; nothing in it has been seen with a real session yet):
+- `install.ps1` installs per user to `%LOCALAPPDATA%\Kiro-Cli\kiro-cli.exe` (not the Program Files it
+  prints) and adds that to the *user* PATH: as with agy, Herdr started earlier doesn't see it.
+- `%LOCALAPPDATA%\Kiro-Cli\data.sqlite3`: `conversations_v2` (key = folder, conversation_id, value
+  JSON, created_at / updated_at ms), old `conversations` (key, value), `state`, `history` (shell
+  commands) and `auth_kv` (login tokens: never read it). Logs: `%TEMP%\kiro-log\logs\`. Settings:
+  `~/.kiro/settings/cli.json`. Resume one: `kiro-cli chat --resume-id <id>` (docs).
+- Without a login `kiro-cli chat` stops at "Not logged in" and saves nothing. The owner has no
+  personal Kiro login: `tools/kiro-shape.mjs` reports the structure (field names, types, numbers;
+  text replaced by its length) from a machine that has one. Keep it that way: its test checks that
+  no text, login data, shell history or log content gets out.
